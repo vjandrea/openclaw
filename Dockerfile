@@ -36,6 +36,25 @@ RUN if [ -n "$OPENCLAW_INSTALL_BROWSER" ]; then \
       rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*; \
     fi
 
+# Install Homebrew and its dependencies
+RUN apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      build-essential \
+      curl \
+      file \
+      git \
+      procps && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+
+USER root
+ENV HOME=/root
+# Add Homebrew to the system-wide PATH for all users
+ENV PATH="/home/linuxbrew/.linuxbrew/bin:${PATH}"
+RUN /bin/bash -c "echo yes | $(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh) --quiet"
+RUN brew install uv
+USER node
+
 COPY . .
 RUN pnpm build
 # Force pnpm for UI build (Bun may fail on ARM/Synology architectures)
