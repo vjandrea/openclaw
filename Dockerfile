@@ -44,6 +44,9 @@ RUN curl -fsSL https://bun.sh/install | bash
 ENV PATH="/root/.bun/bin:${PATH}"
 
 RUN corepack enable
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+
+RUN git config --global advice.detachedHead false
 
 WORKDIR /app
 
@@ -144,6 +147,16 @@ RUN install -d -m 0755 "$COREPACK_HOME" && \
     corepack prepare "$(node -p "require('./package.json').packageManager")" --activate && \
     chmod -R a+rX "$COREPACK_HOME"
 
+# Install Gemini CLI into a user-writable prefix and expose it on PATH.
+ENV NPM_CONFIG_PREFIX="/home/node/.npm-global"
+ENV PATH="${NPM_CONFIG_PREFIX}/bin:${PATH}"
+RUN mkdir -p /home/node/.npm-global && \
+    chown -R node:node /home/node/.npm-global && \
+    su node -c "npm install -g @google/gemini-cli@latest" && \
+    gemini_bin="/home/node/.npm-global/bin/gemini" && \
+    chmod +x "$gemini_bin" && \
+    install -m 0755 "$gemini_bin" /usr/local/bin/gemini
+
 # Install additional system packages needed by your skills or extensions.
 # Example: docker build --build-arg OPENCLAW_DOCKER_APT_PACKAGES="python3 wget" .
 ARG OPENCLAW_DOCKER_APT_PACKAGES=""
@@ -229,6 +242,22 @@ RUN apt-get update && \
     apt-get purge -y git make && \
     apt-get autoremove -y && \
     rm -rf /var/lib/apt/lists/* /root/go
+
+# Keep wacli state on the mounted node-user config directory.
+RUN mkdir -p /home/node/.config/wacli && \
+    ln -sfn /home/node/.config/wacli /home/node/.wacli
+
+# Install Homebrew (Linuxbrew) for brew-backed skills in container sessions.
+RUN apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends sudo build-essential curl file git && \
+    echo 'node ALL=(ALL) NOPASSWD:ALL' >> /etc/sudoers && \
+    su node -c 'NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"' && \
+    (echo; echo 'eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"') >> /etc/profile && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* && \
+    sed -i '$d' /etc/sudoers
+
+ENV PATH="/home/linuxbrew/.linuxbrew/bin:${PATH}"
 
 ENV NODE_ENV=production
 
