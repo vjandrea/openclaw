@@ -151,9 +151,11 @@ RUN install -d -m 0755 "$COREPACK_HOME" && \
 ENV NPM_CONFIG_PREFIX="/home/node/.npm-global"
 ENV PATH="${NPM_CONFIG_PREFIX}/bin:${PATH}"
 RUN mkdir -p /home/node/.npm-global && \
-    chown -R node:node /home/node/.npm-global && \
-    su node -c "npm install -g @google/gemini-cli@latest" && \
-    gemini_bin="/home/node/.npm-global/bin/gemini" && \
+    chown -R node:node /home/node/.npm-global
+USER node
+RUN npm install -g @google/gemini-cli@latest
+USER root
+RUN gemini_bin="/home/node/.npm-global/bin/gemini" && \
     chmod +x "$gemini_bin" && \
     install -m 0755 "$gemini_bin" /usr/local/bin/gemini
 
@@ -176,7 +178,7 @@ RUN --mount=type=cache,id=openclaw-bookworm-apt-cache,target=/var/cache/apt,shar
     --mount=type=cache,id=openclaw-bookworm-apt-lists,target=/var/lib/apt,sharing=locked \
     if [ -n "$OPENCLAW_INSTALL_BROWSER" ]; then \
       apt-get update && \
-      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb && \
+      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb poppler-utils tesseract-ocr tesseract-ocr-ita ocrmypdf && \
       mkdir -p /home/node/.cache/ms-playwright && \
       PLAYWRIGHT_BROWSERS_PATH=/home/node/.cache/ms-playwright \
       node /app/node_modules/playwright-core/cli.js install --with-deps chromium && \
