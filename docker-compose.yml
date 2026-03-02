@@ -4,6 +4,7 @@ services:
     environment:
       HOME: /home/node
       TERM: xterm-256color
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
       OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:-}
       OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: ${OPENCLAW_ALLOW_INSECURE_PRIVATE_WS:-}
       CLAUDE_AI_SESSION_KEY: ${CLAUDE_AI_SESSION_KEY:-}
@@ -12,6 +13,7 @@ services:
     volumes:
       - ${OPENCLAW_CONFIG_DIR}:/home/node/.openclaw
       - ${OPENCLAW_WORKSPACE_DIR}:/home/node/.openclaw/workspace
+      - /home/ubuntu/.gemini:/home/node/.gemini
       - /home/ubuntu/.config:/home/node/.config
       ## Uncomment the lines below to enable sandbox isolation
       ## (agents.defaults.sandbox). Requires Docker CLI in the image
@@ -60,6 +62,7 @@ services:
     environment:
       HOME: /home/node
       TERM: xterm-256color
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
       OPENCLAW_CONFIG_PATH: /home/node/.openclaw/openclaw.cli.json
       OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:-}
       OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: ${OPENCLAW_ALLOW_INSECURE_PRIVATE_WS:-}
@@ -70,6 +73,7 @@ services:
     volumes:
       - ${OPENCLAW_CONFIG_DIR}:/home/node/.openclaw
       - ${OPENCLAW_WORKSPACE_DIR}:/home/node/.openclaw/workspace
+      - /home/ubuntu/.gemini:/home/node/.gemini
     stdin_open: true
     tty: true
     init: true
