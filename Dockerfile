@@ -137,6 +137,7 @@ COPY --from=runtime-assets --chown=node:node /app/openclaw.mjs .
 COPY --from=runtime-assets --chown=node:node /app/extensions ./extensions
 COPY --from=runtime-assets --chown=node:node /app/skills ./skills
 COPY --from=runtime-assets --chown=node:node /app/docs ./docs
+COPY --chmod=755 scripts/docker ./scripts/docker
 
 # Keep pnpm available in the runtime image for container-local workflows.
 # Use a shared Corepack home so the non-root `node` user does not need a
@@ -150,14 +151,7 @@ RUN install -d -m 0755 "$COREPACK_HOME" && \
 # Install Gemini CLI into a user-writable prefix and expose it on PATH.
 ENV NPM_CONFIG_PREFIX="/home/node/.npm-global"
 ENV PATH="${NPM_CONFIG_PREFIX}/bin:${PATH}"
-RUN mkdir -p /home/node/.npm-global && \
-    chown -R node:node /home/node/.npm-global
-USER node
-RUN npm install -g @google/gemini-cli@latest
-USER root
-RUN gemini_bin="/home/node/.npm-global/bin/gemini" && \
-    chmod +x "$gemini_bin" && \
-    install -m 0755 "$gemini_bin" /usr/local/bin/gemini
+RUN ./scripts/docker/install-gemini-cli.sh
 
 # Install additional system packages needed by your skills or extensions.
 # Example: docker build --build-arg OPENCLAW_DOCKER_APT_PACKAGES="python3 wget" .
@@ -176,14 +170,7 @@ RUN --mount=type=cache,id=openclaw-bookworm-apt-cache,target=/var/cache/apt,shar
 ARG OPENCLAW_INSTALL_BROWSER=""
 RUN --mount=type=cache,id=openclaw-bookworm-apt-cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=openclaw-bookworm-apt-lists,target=/var/lib/apt,sharing=locked \
-    if [ -n "$OPENCLAW_INSTALL_BROWSER" ]; then \
-      apt-get update && \
-      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb poppler-utils tesseract-ocr tesseract-ocr-ita ocrmypdf && \
-      mkdir -p /home/node/.cache/ms-playwright && \
-      PLAYWRIGHT_BROWSERS_PATH=/home/node/.cache/ms-playwright \
-      node /app/node_modules/playwright-core/cli.js install --with-deps chromium && \
-      chown -R node:node /home/node/.cache/ms-playwright; \
-    fi
+    ./scripts/docker/install-browser-deps.sh "$OPENCLAW_INSTALL_BROWSER"
 
 # Optionally install Docker CLI for sandbox container management.
 # Build with: docker build --build-arg OPENCLAW_INSTALL_DOCKER_CLI=1 ...
@@ -193,29 +180,8 @@ ARG OPENCLAW_INSTALL_DOCKER_CLI=""
 ARG OPENCLAW_DOCKER_GPG_FINGERPRINT="9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
 RUN --mount=type=cache,id=openclaw-bookworm-apt-cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=openclaw-bookworm-apt-lists,target=/var/lib/apt,sharing=locked \
-    if [ -n "$OPENCLAW_INSTALL_DOCKER_CLI" ]; then \
-      apt-get update && \
-      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates curl gnupg && \
-      install -m 0755 -d /etc/apt/keyrings && \
-      # Verify Docker apt signing key fingerprint before trusting it as a root key.
-      # Update OPENCLAW_DOCKER_GPG_FINGERPRINT when Docker rotates release keys.
-      curl -fsSL https://download.docker.com/linux/debian/gpg -o /tmp/docker.gpg.asc && \
-      expected_fingerprint="$(printf '%s' "$OPENCLAW_DOCKER_GPG_FINGERPRINT" | tr '[:lower:]' '[:upper:]' | tr -d '[:space:]')" && \
-      actual_fingerprint="$(gpg --batch --show-keys --with-colons /tmp/docker.gpg.asc | awk -F: '$1 == "fpr" { print toupper($10); exit }')" && \
-      if [ -z "$actual_fingerprint" ] || [ "$actual_fingerprint" != "$expected_fingerprint" ]; then \
-        echo "ERROR: Docker apt key fingerprint mismatch (expected $expected_fingerprint, got ${actual_fingerprint:-<empty>})" >&2; \
-        exit 1; \
-      fi && \
-      gpg --dearmor -o /etc/apt/keyrings/docker.gpg /tmp/docker.gpg.asc && \
-      rm -f /tmp/docker.gpg.asc && \
-      chmod a+r /etc/apt/keyrings/docker.gpg && \
-      printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian bookworm stable\n' \
-        "$(dpkg --print-architecture)" > /etc/apt/sources.list.d/docker.list && \
-      apt-get update && \
-      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        docker-ce-cli docker-compose-plugin; \
-    fi
+    OPENCLAW_DOCKER_GPG_FINGERPRINT="$OPENCLAW_DOCKER_GPG_FINGERPRINT" \
+    ./scripts/docker/install-docker-cli.sh "$OPENCLAW_INSTALL_DOCKER_CLI"
 
 # Expose the CLI binary without requiring npm global writes as non-root.
 RUN ln -sf /app/openclaw.mjs /usr/local/bin/openclaw \
@@ -228,36 +194,16 @@ ARG GOGCLI_REF=2df8ece2f629
 ARG WACLI_VERSION=v0.2.0
 ARG GO_VERSION=1.24.4
 USER root
-RUN apt-get update && \
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git make ca-certificates && \
-    curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o /tmp/go.tgz && \
-    tar -C /usr/local -xzf /tmp/go.tgz && \
-    git clone https://github.com/steipete/gogcli.git /tmp/gogcli && \
-    cd /tmp/gogcli && \
-    git checkout "${GOGCLI_REF}" && \
-    PATH="/usr/local/go/bin:${PATH}" make && \
-    install -m 0755 ./bin/gog /usr/local/bin/gog && \
-    GOBIN=/usr/local/bin /usr/local/go/bin/go install github.com/steipete/wacli/cmd/wacli@"${WACLI_VERSION}" && \
-    mkdir -p /home/ubuntu/go/bin && \
-    ln -sf /usr/local/bin/wacli /home/ubuntu/go/bin/wacli && \
-    rm -rf /tmp/gogcli /tmp/go.tgz /usr/local/go && \
-    apt-get purge -y git make && \
-    apt-get autoremove -y && \
-    rm -rf /var/lib/apt/lists/* /root/go
+RUN GOGCLI_REF="$GOGCLI_REF" \
+    WACLI_VERSION="$WACLI_VERSION" \
+    GO_VERSION="$GO_VERSION" \
+    ./scripts/docker/install-helper-clis.sh
 
 # Keep wacli state on the mounted node-user config directory.
-RUN mkdir -p /home/node/.config/wacli && \
-    ln -sfn /home/node/.config/wacli /home/node/.wacli
+RUN ./scripts/docker/link-wacli-config.sh
 
 # Install Homebrew (Linuxbrew) for brew-backed skills in container sessions.
-RUN apt-get update && \
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends sudo build-essential curl file git && \
-    echo 'node ALL=(ALL) NOPASSWD:ALL' >> /etc/sudoers && \
-    su node -c 'NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"' && \
-    (echo; echo 'eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"') >> /etc/profile && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* && \
-    sed -i '$d' /etc/sudoers
+RUN ./scripts/docker/install-homebrew.sh
 
 ENV PATH="/home/linuxbrew/.linuxbrew/bin:${PATH}"
 

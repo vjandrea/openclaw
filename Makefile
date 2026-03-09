@@ -1,7 +1,18 @@
-.PHONY: build buildx buildx-init restart shell
+.PHONY: build buildx buildx-init restart shell shell-cli
 
 CACHE_FROM := $(shell if [ -f .buildx-cache/index.json ]; then echo "--cache-from=type=local,src=.buildx-cache"; fi)
 ENV_FILE ?= /home/ubuntu/.openclaw/.env
+COMPOSE_FILES := -f docker-compose.yml
+
+ifneq ($(wildcard docker-compose.extra.yml),)
+COMPOSE_FILES += -f docker-compose.extra.yml
+endif
+
+ifneq ($(wildcard docker-compose.local.yml),)
+COMPOSE_FILES += -f docker-compose.local.yml
+endif
+
+COMPOSE := docker compose $(COMPOSE_FILES) --env-file $(ENV_FILE)
 
 build: buildx
 
@@ -19,12 +30,11 @@ buildx: buildx-init
 	mv .buildx-cache-new .buildx-cache
 
 restart:
-	docker compose --env-file $(ENV_FILE) down
-	docker compose --env-file $(ENV_FILE) up -d --build
+	$(COMPOSE) down
+	$(COMPOSE) up -d --build
 
 shell:
-	docker compose --env-file $(ENV_FILE) exec openclaw-gateway sh
-	
+	$(COMPOSE) exec openclaw-gateway sh
 
 shell-cli:
-	docker compose --env-file $(ENV_FILE) exec openclaw-cli sh
+	$(COMPOSE) exec openclaw-cli sh

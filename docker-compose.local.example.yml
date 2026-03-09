@@ -1,0 +1,24 @@
+services:
+  openclaw-gateway:
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    volumes:
+      - ${HOME}/.gemini:/home/node/.gemini
+      - ${HOME}/.config:/home/node/.config
+      - ${HOME}/.wacli:/home/node/.wacli
+
+  openclaw-cli:
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    volumes:
+      - ${HOME}/.gemini:/home/node/.gemini
+
+  ollama:
+    image: ollama/ollama
+    volumes:
+      - ollama_data:/root/.ollama
+    ports:
+      - "11434:11434"
+
+volumes:
+  ollama_data:
