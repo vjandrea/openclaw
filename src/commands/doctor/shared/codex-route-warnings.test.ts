@@ -40,6 +40,7 @@ vi.mock("../../../plugins/installed-plugin-index.js", async (importOriginal) => 
 }));
 
 import {
+  collectDisabledCodexPluginRouteIssues,
   collectCodexRouteWarnings,
   maybeRepairCodexRoutes,
   repairCodexSessionStoreRoutes,
@@ -116,6 +117,32 @@ describe("collectCodexRouteWarnings", () => {
     });
 
     expect(warnings).toEqual([expect.stringContaining('runtime is "codex"')]);
+  });
+
+  it("surfaces disabled Codex plugin routes for default OpenAI models", () => {
+    const issues = collectDisabledCodexPluginRouteIssues({
+      plugins: {
+        entries: {
+          codex: { enabled: false },
+        },
+      },
+      agents: {
+        defaults: {
+          model: {
+            primary: "gpt-5.5",
+          },
+        },
+      },
+    } as OpenClawConfig);
+
+    expect(issues).toStrictEqual([
+      {
+        path: "agents.defaults.model.primary",
+        modelRef: "gpt-5.5",
+        canonicalModel: "openai/gpt-5.5",
+        blockedOutsideEntry: false,
+      },
+    ]);
   });
 
   it("does not warn for canonical OpenAI refs", () => {

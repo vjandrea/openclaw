@@ -440,6 +440,18 @@ See [ClawDock](/install/clawdock) for the full helper guide.
        `OPENCLAW_EXTRA_MOUNTS`. OpenClaw auto-detects the Docker image's
        Playwright-managed Chromium on Linux.
 
+    5. **Retain `node-llama-cpp` GPU binaries** only when you need CUDA or Vulkan
+       local-model acceleration inside the container. The default image keeps only
+       the target CPU binary so local builds fit more reliably on smaller Docker
+       hosts.
+
+       ```bash
+       docker build \
+         --build-arg OPENCLAW_INSTALL_LLAMA_GPU=1 \
+         -t openclaw:local \
+         -f Dockerfile .
+       ```
+
   </Accordion>
 
   <Accordion title="OpenAI Codex OAuth (headless Docker)">

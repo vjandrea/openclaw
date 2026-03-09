@@ -4,6 +4,7 @@ node_modules
 docker-compose.override.yml
 docker-compose.extra.yml
 docker-compose.sandbox.yml
+docker-compose.local.yml
 dist
 dist-runtime/
 dist-sea/
@@ -258,3 +259,5 @@ extensions/diffs-language-pack/assets/viewer-runtime.js
 /.opengrep-out/
 /.crabbox-artifacts
 .comux*
+.buildx-cache/
+build.log

@@ -4,6 +4,7 @@ import type { CronJob } from "../../cron/types.js";
 import type { RuntimeEnv } from "../../runtime.js";
 import {
   coerceCronDeliveryPreviews,
+  enrichCronJsonWithStatus,
   getCronChannelOptions,
   parseAt,
   parseCronToolsAllow,
@@ -313,6 +314,40 @@ describe("coerceCronDeliveryPreviews", () => {
         },
       }).size,
     ).toBe(0);
+  });
+});
+
+describe("enrichCronJsonWithStatus", () => {
+  it("adds computed status for a single job JSON payload", () => {
+    const job = createBaseJob({
+      enabled: true,
+      state: { runningAtMs: Date.now() },
+    });
+
+    expect(enrichCronJsonWithStatus(job)).toMatchObject({ status: "running" });
+  });
+
+  it("adds computed status for each job in a list JSON payload", () => {
+    const runningJob = createBaseJob({
+      id: "running-job",
+      state: { runningAtMs: Date.now() },
+    });
+    const disabledJob = createBaseJob({
+      id: "disabled-job",
+      enabled: false,
+      state: { lastRunStatus: "ok" },
+    });
+
+    expect(
+      enrichCronJsonWithStatus({
+        jobs: [runningJob, disabledJob],
+      }),
+    ).toMatchObject({
+      jobs: [
+        { id: "running-job", status: "running" },
+        { id: "disabled-job", status: "disabled" },
+      ],
+    });
   });
 });
 

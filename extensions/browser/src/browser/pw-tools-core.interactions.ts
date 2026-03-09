@@ -1624,18 +1624,26 @@ async function executeSingleAction(
         targetId: effectiveTargetId,
       });
       break;
-    case "batch":
-      await batchViaPlaywright({
-        cdpUrl,
-        targetId: effectiveTargetId,
-        ssrfPolicy,
-        actions: action.actions,
-        stopOnError: action.stopOnError,
-        evaluateEnabled,
-        depth: depth + 1,
-        signal,
-      });
+    case "batch": {
+      const nestedFailures = (
+        await batchViaPlaywright({
+          cdpUrl,
+          targetId: effectiveTargetId,
+          ssrfPolicy,
+          actions: action.actions,
+          stopOnError: action.stopOnError,
+          evaluateEnabled,
+          depth: depth + 1,
+          signal,
+        })
+      ).results.filter((result) => !result.ok);
+      if (nestedFailures.length > 0) {
+        throw new Error(
+          nestedFailures.map((result) => result.error ?? "Nested batch action failed").join("; "),
+        );
+      }
       break;
+    }
     default:
       throw new Error(`Unsupported batch action kind: ${(action as { kind: string }).kind}`);
   }

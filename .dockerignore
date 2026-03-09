@@ -37,6 +37,10 @@ node_modules
 **/.turbo
 .cache
 **/.cache
+.buildx-cache
+**/.buildx-cache
+.buildx-cache-new
+**/.buildx-cache-new
 .next
 **/.next
 coverage

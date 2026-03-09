@@ -156,6 +156,11 @@ let cachedHasBinaryPath: string | undefined;
 let cachedHasBinaryPathExt: string | undefined;
 const hasBinaryCache = new Map<string, boolean>();
 
+export function resetHasBinaryCache(): void {
+  cachedHasBinaryPath = undefined;
+  cachedHasBinaryPathExt = undefined;
+  hasBinaryCache.clear();
+}
 /** Checks PATH for an executable binary, including PATHEXT candidates on Windows. */
 export function hasBinary(bin: string): boolean {
   const pathEnv = process.env.PATH ?? "";

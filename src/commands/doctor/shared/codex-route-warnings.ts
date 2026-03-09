@@ -1,12 +1,20 @@
 import fs from "node:fs";
+import { AGENT_MODEL_CONFIG_KEYS } from "@openclaw/model-catalog-core/configured-model-refs";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   ensureAuthProfileStore,
   resolveAuthProfileOrder,
   resolveProfileUnusableUntilForDisplay,
 } from "../../../agents/auth-profiles.js";
 import { evaluateStoredCredentialEligibility } from "../../../agents/auth-profiles/credential-state.js";
+import { resolveConfiguredProviderFallback } from "../../../agents/configured-provider-fallback.js";
+import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../../../agents/defaults.js";
 import { hasUsableCustomProviderApiKey, resolveEnvApiKey } from "../../../agents/model-auth.js";
-import { AGENT_MODEL_CONFIG_KEYS } from "../../../config/model-refs.js";
+import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
+import { normalizeConfiguredProviderCatalogModelId } from "../../../agents/model-ref-shared.js";
+import { resolveModelRuntimePolicy } from "../../../agents/model-runtime-policy.js";
+import { parseModelRef } from "../../../agents/model-selection-normalize.js";
+import { openAIProviderUsesCodexRuntimeByDefault } from "../../../agents/openai-routing.js";
 import { loadSessionStore, updateSessionStore } from "../../../config/sessions/store.js";
 import { resolveAllAgentSessionStoreTargetsSync } from "../../../config/sessions/targets.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
@@ -17,6 +25,7 @@ import {
   isInstalledPluginEnabled,
   loadInstalledPluginIndex,
 } from "../../../plugins/installed-plugin-index.js";
+import { normalizeAgentId } from "../../../routing/session-key.js";
 
 type CodexRouteHit = {
   path: string;
@@ -27,6 +36,17 @@ type CodexRouteHit = {
 };
 
 type CodexRepairRuntime = "codex" | "pi";
+type DisabledCodexPluginRouteHit = {
+  path: string;
+  modelRef: string;
+  canonicalModel: string;
+};
+export type DisabledCodexPluginRouteIssue = {
+  path: string;
+  modelRef: string;
+  canonicalModel: string;
+  blockedOutsideEntry: boolean;
+};
 type CodexRouteRepairPlan = {
   runtime: CodexRepairRuntime;
   rewriteCodexRoutes: boolean;
@@ -257,6 +277,535 @@ function collectRecoverableModelsMapRefs(params: {
       canonicalModel: codexModel,
     });
   }
+}
+
+function readModelConfigPrimaryRef(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    return value.trim() || undefined;
+  }
+  const record = asMutableRecord(value);
+  if (typeof record?.primary === "string") {
+    return record.primary.trim() || undefined;
+  }
+  return undefined;
+}
+
+function pluginIdListIncludes(value: unknown, pluginId: string): boolean {
+  return Array.isArray(value) && value.some((entry) => normalizeString(entry) === pluginId);
+}
+
+function codexPluginAllowlistIsRestrictive(cfg: OpenClawConfig): boolean {
+  const allow = cfg.plugins?.allow;
+  return Array.isArray(allow) && allow.length > 0 && !pluginIdListIncludes(allow, "codex");
+}
+
+function codexPluginIsBlockedOutsideEntry(cfg: OpenClawConfig): boolean {
+  if (cfg.plugins?.enabled === false) {
+    return true;
+  }
+  return pluginIdListIncludes(cfg.plugins?.deny, "codex");
+}
+
+function isCodexPluginUnavailableByConfig(cfg: OpenClawConfig): boolean {
+  if (codexPluginIsBlockedOutsideEntry(cfg)) {
+    return true;
+  }
+  if (asMutableRecord(asMutableRecord(cfg.plugins?.entries)?.codex)?.enabled === false) {
+    return true;
+  }
+  return codexPluginAllowlistIsRestrictive(cfg);
+}
+
+function normalizeProviderModelRefAuthProfile(modelRef: string): string | undefined {
+  const trimmed = modelRef.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  return splitTrailingAuthProfile(trimmed).model || trimmed;
+}
+
+function resolveKnownCompatModelAliasRef(modelRef: string): string | undefined {
+  const normalized = normalizeString(modelRef);
+  if (!normalized?.startsWith("openrouter:")) {
+    return undefined;
+  }
+  const modelId = normalized.slice("openrouter:".length).trim();
+  return modelId ? `openrouter/openrouter/${modelId}` : undefined;
+}
+
+function findAgentById(
+  cfg: OpenClawConfig,
+  agentId: string | undefined,
+): MutableRecord | undefined {
+  if (!agentId) {
+    return undefined;
+  }
+  const normalizedAgentId = normalizeAgentId(agentId);
+  const agents = Array.isArray(cfg.agents?.list) ? cfg.agents.list : [];
+  return agents
+    .map((agent) => asMutableRecord(agent))
+    .find(
+      (agent) =>
+        normalizeAgentId(typeof agent?.id === "string" ? agent.id : undefined) ===
+        normalizedAgentId,
+    );
+}
+
+function normalizeProviderModelRef(provider: string, modelId: string): string {
+  const normalizedProvider = normalizeProviderId(provider);
+  const normalizedModelId = normalizeConfiguredProviderCatalogModelId(normalizedProvider, modelId);
+  const slash = normalizedModelId.indexOf("/");
+  if (
+    slash > 0 &&
+    normalizeProviderId(normalizedModelId.slice(0, slash)) === normalizedProvider &&
+    slash < normalizedModelId.length - 1
+  ) {
+    return `${normalizedProvider}/${normalizedModelId.slice(slash + 1)}`;
+  }
+  return `${normalizedProvider}/${normalizedModelId}`;
+}
+
+function normalizeDefaultProviderModelRef(modelRef: string): string {
+  const parsed = parseModelRef(modelRef, DEFAULT_PROVIDER);
+  return parsed ? normalizeProviderModelRef(parsed.provider, parsed.model) : modelRef;
+}
+
+function resolveImplicitDefaultAgentModelRef(cfg: OpenClawConfig): string {
+  const fallbackProvider = resolveConfiguredProviderFallback({
+    cfg,
+    defaultProvider: DEFAULT_PROVIDER,
+    defaultModel: DEFAULT_MODEL,
+  });
+  return fallbackProvider
+    ? normalizeProviderModelRef(fallbackProvider.provider, fallbackProvider.model)
+    : `${DEFAULT_PROVIDER}/${DEFAULT_MODEL}`;
+}
+
+function resolveAliasFromModelsMap(
+  models: MutableRecord | undefined,
+  aliasKey: string,
+  defaultProvider: string,
+): string | undefined {
+  for (const [modelRef, entry] of Object.entries(models ?? {})) {
+    if (normalizeString(asMutableRecord(entry)?.alias) !== aliasKey) {
+      continue;
+    }
+    const compatRef = resolveKnownCompatModelAliasRef(modelRef);
+    if (compatRef) {
+      return compatRef;
+    }
+    return modelRef.includes("/")
+      ? normalizeDefaultProviderModelRef(modelRef)
+      : `${defaultProvider}/${modelRef}`;
+  }
+  return undefined;
+}
+
+function resolveDefaultProviderForAliasContext(params: {
+  cfg: OpenClawConfig;
+  agentId?: string;
+}): string {
+  const primaryModelRef =
+    readModelConfigPrimaryRef(findAgentById(params.cfg, params.agentId)?.model) ??
+    readModelConfigPrimaryRef(params.cfg.agents?.defaults?.model);
+  if (primaryModelRef) {
+    const effectivePrimaryModelRef =
+      normalizeProviderModelRefAuthProfile(primaryModelRef) ?? primaryModelRef;
+    const legacyCodexModel = toCanonicalOpenAIModelRef(effectivePrimaryModelRef);
+    const compatModelRef = resolveKnownCompatModelAliasRef(effectivePrimaryModelRef);
+    const primaryAliasRef = resolveAliasFromModelsMap(
+      asMutableRecord(params.cfg.agents?.defaults?.models),
+      normalizeString(effectivePrimaryModelRef) ?? "",
+      DEFAULT_PROVIDER,
+    );
+    const parsed =
+      parseModelRef(
+        primaryAliasRef ?? compatModelRef ?? legacyCodexModel ?? effectivePrimaryModelRef,
+        DEFAULT_PROVIDER,
+      ) ??
+      parseModelRef(
+        resolveConfiguredBareModelRef({
+          cfg: params.cfg,
+          modelRef: effectivePrimaryModelRef,
+          agentId: params.agentId,
+        }) ?? "",
+        DEFAULT_PROVIDER,
+      );
+    return normalizeProviderId(parsed?.provider ?? DEFAULT_PROVIDER) || DEFAULT_PROVIDER;
+  }
+  const implicit = parseModelRef(resolveImplicitDefaultAgentModelRef(params.cfg), DEFAULT_PROVIDER);
+  return normalizeProviderId(implicit?.provider ?? DEFAULT_PROVIDER) || DEFAULT_PROVIDER;
+}
+
+function resolveConfiguredModelAliasRef(params: {
+  cfg: OpenClawConfig;
+  modelRef: string;
+  agentId?: string;
+}): string | undefined {
+  const aliasKey = normalizeString(params.modelRef);
+  if (!aliasKey) {
+    return undefined;
+  }
+  const defaultProvider = resolveDefaultProviderForAliasContext({
+    cfg: params.cfg,
+    agentId: params.agentId,
+  });
+  return resolveAliasFromModelsMap(
+    asMutableRecord(params.cfg.agents?.defaults?.models),
+    aliasKey,
+    defaultProvider,
+  );
+}
+
+function providerCatalogModelMatches(
+  provider: string,
+  catalogModelId: string | undefined,
+  modelId: string,
+): boolean {
+  const rawId = catalogModelId?.trim();
+  if (!rawId) {
+    return false;
+  }
+  const normalizedId = normalizeConfiguredProviderCatalogModelId(provider, rawId);
+  if (normalizedId === modelId) {
+    return true;
+  }
+  return normalizeString(normalizedId) === normalizeString(modelId);
+}
+
+function resolveConfiguredBareModelRef(params: {
+  cfg: OpenClawConfig;
+  modelRef: string;
+  agentId?: string;
+}): string | undefined {
+  const modelId = params.modelRef.trim();
+  if (!modelId || modelId.includes("/")) {
+    return undefined;
+  }
+  const matches = new Set<string>();
+  const pushModelMapMatches = (models: MutableRecord | undefined) => {
+    for (const key of Object.keys(models ?? {})) {
+      const parsed = parseModelRef(key, DEFAULT_PROVIDER);
+      if (parsed && parsed.model === modelId) {
+        matches.add(`${parsed.provider}/${parsed.model}`);
+      }
+    }
+  };
+  pushModelMapMatches(asMutableRecord(params.cfg.agents?.defaults?.models));
+  for (const [provider, providerConfig] of Object.entries(params.cfg.models?.providers ?? {})) {
+    for (const model of providerConfig?.models ?? []) {
+      if (providerCatalogModelMatches(provider, model?.id, modelId)) {
+        matches.add(`${normalizeProviderId(provider)}/${modelId}`);
+      }
+    }
+  }
+  return matches.size === 1 ? [...matches][0] : undefined;
+}
+
+function resolveRuntimeModelRef(params: {
+  cfg: OpenClawConfig;
+  modelRef: string;
+  agentId?: string;
+}): string {
+  const effectiveModelRef =
+    normalizeProviderModelRefAuthProfile(params.modelRef) ?? `${DEFAULT_PROVIDER}/${DEFAULT_MODEL}`;
+  const legacyCodexModel = toCanonicalOpenAIModelRef(effectiveModelRef);
+  if (legacyCodexModel) {
+    return legacyCodexModel;
+  }
+  return (
+    resolveKnownCompatModelAliasRef(effectiveModelRef) ??
+    resolveConfiguredModelAliasRef({
+      cfg: params.cfg,
+      modelRef: effectiveModelRef,
+      agentId: params.agentId,
+    }) ??
+    resolveConfiguredBareModelRef({
+      cfg: params.cfg,
+      modelRef: effectiveModelRef,
+      agentId: params.agentId,
+    }) ??
+    normalizeDefaultProviderModelRef(effectiveModelRef)
+  );
+}
+
+function canonicalOpenAIModelUsesCodexRuntime(params: {
+  cfg: OpenClawConfig;
+  modelRef: string;
+  agentId?: string;
+}): boolean {
+  const parsed = parseModelRef(params.modelRef, DEFAULT_PROVIDER);
+  if (!parsed) {
+    return false;
+  }
+  const configured = normalizeString(
+    resolveModelRuntimePolicy({
+      config: params.cfg,
+      provider: parsed.provider,
+      modelId: parsed.model,
+      agentId: params.agentId,
+    }).policy?.id,
+  );
+  if (configured && configured !== "auto" && configured !== "default") {
+    return configured === "codex";
+  }
+  return openAIProviderUsesCodexRuntimeByDefault({ provider: parsed.provider, config: params.cfg });
+}
+
+function modelRefUsesCodexRuntime(params: {
+  cfg: OpenClawConfig;
+  modelRef: string | undefined;
+  agentId?: string;
+}): boolean {
+  const effectiveModelRef = params.modelRef?.trim() || `${DEFAULT_PROVIDER}/${DEFAULT_MODEL}`;
+  if (isOpenAICodexModelRef(effectiveModelRef)) {
+    return true;
+  }
+  return canonicalOpenAIModelUsesCodexRuntime({
+    cfg: params.cfg,
+    modelRef: resolveRuntimeModelRef({
+      cfg: params.cfg,
+      modelRef: effectiveModelRef,
+      agentId: params.agentId,
+    }),
+    agentId: params.agentId,
+  });
+}
+
+function collectStringModelConfigRef(params: {
+  refs: Array<{ path: string; modelRef: string }>;
+  path: string;
+  value: unknown;
+}): void {
+  if (typeof params.value !== "string") {
+    return;
+  }
+  const modelRef = params.value.trim();
+  if (modelRef) {
+    params.refs.push({ path: params.path, modelRef });
+  }
+}
+
+function collectModelConfigRefs(params: {
+  refs: Array<{ path: string; modelRef: string }>;
+  path: string;
+  value: unknown;
+}): void {
+  if (typeof params.value === "string") {
+    collectStringModelConfigRef(params);
+    return;
+  }
+  const record = asMutableRecord(params.value);
+  if (!record) {
+    return;
+  }
+  if (typeof record.primary === "string" && record.primary.trim()) {
+    params.refs.push({ path: `${params.path}.primary`, modelRef: record.primary.trim() });
+  }
+  if (Array.isArray(record.fallbacks)) {
+    for (const [index, entry] of record.fallbacks.entries()) {
+      if (typeof entry === "string" && entry.trim()) {
+        params.refs.push({ path: `${params.path}.fallbacks.${index}`, modelRef: entry.trim() });
+      }
+    }
+  }
+}
+
+function collectCodexRuntimeModelPolicyRefs(params: {
+  refs: Array<{ path: string; modelRef: string }>;
+  path: string;
+  models: unknown;
+}): void {
+  const record = asMutableRecord(params.models);
+  if (!record) {
+    return;
+  }
+  for (const [modelRef, entry] of Object.entries(record)) {
+    const trimmed = modelRef.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const runtime = normalizeString(asMutableRecord(asMutableRecord(entry)?.agentRuntime)?.id);
+    if (runtime === "codex") {
+      params.refs.push({ path: `${params.path}.${trimmed}`, modelRef: trimmed });
+    }
+  }
+}
+
+function hasAgentPrimaryModelConfig(agent: unknown): boolean {
+  const record = asMutableRecord(agent);
+  return Boolean(record && readModelConfigPrimaryRef(record.model));
+}
+
+function collectAgentRuntimeModelRefs(params: {
+  agent: unknown;
+  path: string;
+  fallbackModelRefs?: ReadonlyArray<{ path: string; modelRef: string }>;
+  inheritedModelRefs?: ReadonlyArray<{ path: string; modelRef: string }>;
+}): Array<{ path: string; modelRef: string }> {
+  const refs: Array<{ path: string; modelRef: string }> = [];
+  const agent = asMutableRecord(params.agent);
+  if (agent && Object.hasOwn(agent, "model")) {
+    collectModelConfigRefs({
+      refs,
+      path: `${params.path}.model`,
+      value: agent.model,
+    });
+  }
+  if (!hasAgentPrimaryModelConfig(agent) && params.fallbackModelRefs) {
+    refs.push(...params.fallbackModelRefs);
+  }
+  collectStringModelConfigRef({
+    refs,
+    path: `${params.path}.heartbeat.model`,
+    value: asMutableRecord(agent?.heartbeat)?.model,
+  });
+  collectModelConfigRefs({
+    refs,
+    path: `${params.path}.subagents.model`,
+    value: asMutableRecord(agent?.subagents)?.model,
+  });
+  if (params.inheritedModelRefs) {
+    refs.push(...params.inheritedModelRefs);
+  }
+  collectCodexRuntimeModelPolicyRefs({
+    refs,
+    path: `${params.path}.models`,
+    models: agent?.models,
+  });
+  return refs;
+}
+
+function collectChannelAgentRuntimeModelRefs(
+  cfg: OpenClawConfig,
+): Array<{ path: string; modelRef: string }> {
+  const refs: Array<{ path: string; modelRef: string }> = [];
+  const channelsModelByChannel = asMutableRecord(cfg.channels?.modelByChannel);
+  for (const [channelId, channelMapValue] of Object.entries(channelsModelByChannel ?? {})) {
+    const channelMap = asMutableRecord(channelMapValue);
+    if (!channelMap) {
+      continue;
+    }
+    for (const [targetId, modelRef] of Object.entries(channelMap)) {
+      collectStringModelConfigRef({
+        refs,
+        path: `channels.modelByChannel.${channelId}.${targetId}`,
+        value: modelRef,
+      });
+    }
+  }
+  return refs;
+}
+
+function collectDisabledCodexPluginRouteHits(cfg: OpenClawConfig): DisabledCodexPluginRouteHit[] {
+  if (!isCodexPluginUnavailableByConfig(cfg)) {
+    return [];
+  }
+  const defaults = cfg.agents?.defaults;
+  const defaultRefs = collectAgentRuntimeModelRefs({
+    agent: defaults,
+    path: "agents.defaults",
+  });
+  if (
+    cfg.agents &&
+    !hasAgentPrimaryModelConfig(defaults) &&
+    !defaultRefs.some(
+      (ref) =>
+        resolveRuntimeModelRef({ cfg, modelRef: ref.modelRef }) ===
+        resolveImplicitDefaultAgentModelRef(cfg),
+    )
+  ) {
+    defaultRefs.push({
+      path: "agents.defaults.model",
+      modelRef: resolveImplicitDefaultAgentModelRef(cfg),
+    });
+  }
+
+  const agents = Array.isArray(cfg.agents?.list) ? cfg.agents.list : [];
+  const inheritedDefaultAuxRefs = defaultRefs.filter(
+    (ref) =>
+      ref.path === "agents.defaults.heartbeat.model" ||
+      ref.path.startsWith("agents.defaults.subagents.model"),
+  );
+  const inheritedDefaultModelPolicyRefs = defaultRefs.filter((ref) =>
+    ref.path.startsWith("agents.defaults.models."),
+  );
+  const inheritedDefaultModelRefs = defaultRefs.filter(
+    (ref) =>
+      !inheritedDefaultAuxRefs.includes(ref) && !inheritedDefaultModelPolicyRefs.includes(ref),
+  );
+  const candidateRefs: Array<{ path: string; modelRef: string; agentId?: string }> =
+    agents.length === 0 ? [...defaultRefs] : [];
+  candidateRefs.push(...collectChannelAgentRuntimeModelRefs(cfg));
+  for (const [index, agent] of agents.entries()) {
+    const agentRecord = asMutableRecord(agent);
+    if (!agentRecord) {
+      continue;
+    }
+    const pathId =
+      typeof agentRecord.id === "string" && agentRecord.id.trim()
+        ? agentRecord.id.trim()
+        : String(index);
+    const agentId = normalizeAgentId(
+      typeof agentRecord.id === "string" ? agentRecord.id : undefined,
+    );
+    const inheritedModelRefs = inheritedDefaultAuxRefs.filter((ref) => {
+      if (ref.path === "agents.defaults.heartbeat.model") {
+        return !normalizeString(asMutableRecord(agentRecord.heartbeat)?.model);
+      }
+      if (ref.path.startsWith("agents.defaults.subagents.model")) {
+        return !readModelConfigPrimaryRef(asMutableRecord(agentRecord.subagents)?.model);
+      }
+      return true;
+    });
+    inheritedModelRefs.push(...inheritedDefaultModelPolicyRefs);
+    for (const ref of collectAgentRuntimeModelRefs({
+      agent: agentRecord,
+      path: `agents.list.${pathId}`,
+      fallbackModelRefs: inheritedDefaultModelRefs,
+      inheritedModelRefs,
+    })) {
+      candidateRefs.push({ ...ref, agentId });
+    }
+  }
+
+  const hits: DisabledCodexPluginRouteHit[] = [];
+  const seen = new Set<string>();
+  for (const ref of candidateRefs) {
+    const canonicalModel = resolveRuntimeModelRef({
+      cfg,
+      modelRef: ref.modelRef,
+      agentId: ref.agentId,
+    });
+    if (
+      !modelRefUsesCodexRuntime({
+        cfg,
+        modelRef: ref.modelRef,
+        agentId: ref.agentId,
+      })
+    ) {
+      continue;
+    }
+    const key = `${ref.agentId ?? ""}\0${ref.path}\0${canonicalModel}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    hits.push({ path: ref.path, modelRef: ref.modelRef, canonicalModel });
+  }
+  return hits;
+}
+
+export function collectDisabledCodexPluginRouteIssues(
+  cfg: OpenClawConfig,
+): DisabledCodexPluginRouteIssue[] {
+  const blockedOutsideEntry = codexPluginIsBlockedOutsideEntry(cfg);
+  return collectDisabledCodexPluginRouteHits(cfg).map((hit) => ({
+    path: hit.path,
+    modelRef: hit.modelRef,
+    canonicalModel: hit.canonicalModel,
+    blockedOutsideEntry,
+  }));
 }
 
 function collectAgentModelRefs(params: {

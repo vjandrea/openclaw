@@ -10,6 +10,7 @@ import {
   evaluateRuntimeEligibility,
   hasBinary,
   isConfigPathTruthyWithDefaults,
+  resetHasBinaryCache,
   resolveConfigPath,
   resolveRuntimePlatform,
 } from "../../shared/config-eval.js";
@@ -23,7 +24,7 @@ const DEFAULT_CONFIG_VALUES: Record<string, boolean> = {
 };
 
 /** Platform helpers re-exported for skill loading callers and tests. */
-export { hasBinary, resolveConfigPath, resolveRuntimePlatform };
+export { hasBinary, resetHasBinaryCache, resolveConfigPath, resolveRuntimePlatform };
 
 export function resolveSkillsInstallPreferences(config?: OpenClawConfig): SkillsInstallPreferences {
   const raw = config?.skills?.install;
