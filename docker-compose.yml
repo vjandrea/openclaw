@@ -15,6 +15,7 @@ services:
       - ${OPENCLAW_WORKSPACE_DIR}:/home/node/.openclaw/workspace
       - /home/ubuntu/.gemini:/home/node/.gemini
       - /home/ubuntu/.config:/home/node/.config
+      - /home/ubuntu/.wacli:/home/node/.wacli
       ## Uncomment the lines below to enable sandbox isolation
       ## (agents.defaults.sandbox). Requires Docker CLI in the image
       ## (build with --build-arg OPENCLAW_INSTALL_DOCKER_CLI=1) or use
@@ -80,3 +81,12 @@ services:
     entrypoint: ["node", "dist/index.js"]
     depends_on:
       - openclaw-gateway
+  ollama:
+    image: ollama/ollama
+    volumes:
+      - ollama_data:/root/.ollama
+    ports:
+      - "11434:11434"
+  
+volumes:
+  ollama_data:
