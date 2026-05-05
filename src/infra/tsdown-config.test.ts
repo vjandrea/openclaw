@@ -45,12 +45,18 @@ type TsdownExternalFunction = (
 
 type TsdownOutputOptions = (
   options: {
+    entryFileNames?:
+      | string
+      | ((chunkInfo: { facadeModuleId?: string; moduleIds: string[]; name?: string }) => string);
     chunkFileNames?: string | ((chunkInfo: { moduleIds: string[] }) => string);
   },
   format?: unknown,
   context?: unknown,
 ) =>
   | {
+      entryFileNames?:
+        | string
+        | ((chunkInfo: { facadeModuleId?: string; moduleIds: string[]; name?: string }) => string);
       chunkFileNames?: string | ((chunkInfo: { moduleIds: string[] }) => string);
     }
   | undefined;
@@ -286,11 +292,40 @@ describe("tsdown config", () => {
 
   it("routes externalized bundled plugin chunks under their excluded dist subtree", () => {
     const configured = unifiedDistGraph()?.outputOptions?.({
+      entryFileNames: "[name].js",
       chunkFileNames: "[name]-[hash].js",
     });
+    const entryFileNames = configured?.entryFileNames;
     const chunkFileNames = configured?.chunkFileNames;
 
+    expect(typeof entryFileNames).toBe("function");
     expect(typeof chunkFileNames).toBe("function");
+    expect(
+      (
+        entryFileNames as (chunkInfo: {
+          facadeModuleId?: string;
+          moduleIds: string[];
+          name?: string;
+        }) => string
+      )({
+        facadeModuleId: "/repo/extensions/zalouser/src/setup-surface.ts",
+        moduleIds: [],
+        name: "setup-surface",
+      }),
+    ).toBe("extensions/zalouser/[name].js");
+    expect(
+      (
+        entryFileNames as (chunkInfo: {
+          facadeModuleId?: string;
+          moduleIds: string[];
+          name?: string;
+        }) => string
+      )({
+        facadeModuleId: "/repo/extensions/zalouser/index.ts",
+        moduleIds: [],
+        name: "extensions/zalouser/index",
+      }),
+    ).toBe("[name].js");
     expect(
       (chunkFileNames as (chunkInfo: { moduleIds: string[] }) => string)({
         moduleIds: ["/repo/extensions/feishu/src/client.ts"],
