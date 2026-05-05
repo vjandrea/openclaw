@@ -122,7 +122,6 @@ async function withPackageDistInventoryFsSlot<T>(
     context.waiters.shift()?.();
   }
 }
-const ROOT_DIST_JAVASCRIPT_FILE_RE = /^dist\/[^/]+\.(?:c|m)?js$/u;
 
 function normalizeRelativePath(value: string): string {
   return value.replace(/\\/g, "/");
@@ -284,31 +283,7 @@ function isPackageFilesExcludedDistPath(
   );
 }
 
-async function isExternalizedBundledExtensionRootChunk(
-  absolutePath: string,
-  relativePath: string,
-  rules: PackageDistInventoryRules,
-  context: PackageDistInventoryScanContext,
-): Promise<boolean> {
-  if (
-    rules.externalizedExtensionIds.size === 0 ||
-    !ROOT_DIST_JAVASCRIPT_FILE_RE.test(relativePath)
-  ) {
-    return false;
-  }
-
-  const source = await withPackageDistInventoryFsSlot(context, () => fs.readFile(absolutePath, "utf8"));
-  return [...rules.externalizedExtensionIds].some((pluginId) =>
-    source.includes(`//#region extensions/${pluginId}/`),
-  );
-}
-
-async function isPackagedDistPath(
-  absolutePath: string,
-  relativePath: string,
-  rules: PackageDistInventoryRules,
-  context: PackageDistInventoryScanContext,
-): Promise<boolean> {
+function isPackagedDistPath(relativePath: string, rules: PackageDistInventoryRules): boolean {
   if (!relativePath.startsWith("dist/")) {
     return false;
   }
@@ -347,16 +322,6 @@ async function isPackagedDistPath(
     return false;
   }
   if (OMITTED_QA_EXTENSION_PREFIXES.some((prefix) => relativePath.startsWith(prefix))) {
-    return false;
-  }
-  if (
-    await isExternalizedBundledExtensionRootChunk(
-      absolutePath,
-      relativePath,
-      rules,
-      context,
-    )
-  ) {
     return false;
   }
   return true;
@@ -402,9 +367,7 @@ async function collectRelativeFiles(
           return await collectRelativeFiles(entryPath, baseDir, rules, context);
         }
         if (entry.isFile()) {
-          return (await isPackagedDistPath(entryPath, relativePath, rules, context))
-            ? [relativePath]
-            : [];
+          return isPackagedDistPath(relativePath, rules) ? [relativePath] : [];
         }
         return [];
       }),
