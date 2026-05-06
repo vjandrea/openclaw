@@ -9,6 +9,7 @@ vi.mock("./sessions/index.js", async () => {
   const actual = await vi.importActual<typeof agentSessions>("./sessions/index.js");
   return {
     ...actual,
+    estimateTokens: vi.fn((message: unknown) => Math.ceil(JSON.stringify(message).length / 4)),
     generateSummary: vi.fn(),
   };
 });
