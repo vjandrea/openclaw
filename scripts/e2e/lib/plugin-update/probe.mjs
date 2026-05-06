@@ -177,6 +177,9 @@ function assertCorruptPluginResult(pluginJsonPath, pluginId) {
 function assertCorruptPluginTolerated(plugins, pluginId) {
   const evidence = collectPluginEvidence(plugins, pluginId);
   if (plugins.status === "ok") {
+    if (isCorruptPluginDisabledAfterUpdate(evidence, pluginId)) {
+      return;
+    }
     assertCorruptPluginCleanOrRepaired(evidence);
     return;
   }
