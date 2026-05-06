@@ -95,6 +95,14 @@ resolution/materialization and OpenClaw reasserts plugin-local
 `node_modules/openclaw` links for installed packages that declare the host peer
 after install or update.
 
+Plugins that import `openclaw/plugin-sdk/*` declare `openclaw` as a peer
+dependency. OpenClaw does not let npm install a separate registry copy of the
+host package into the managed root, because stale host packages can affect npm
+peer resolution during later plugin installs. Instead, after npm finishes
+mutating the shared root during install, update, or uninstall, OpenClaw reasserts
+plugin-local `node_modules/openclaw` links for installed packages that declare
+the host peer.
+
 git installs clone or refresh the repository, then run:
 
 ```bash
