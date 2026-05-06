@@ -169,8 +169,10 @@ export function createXaiToolPayloadCompatibilityWrapper(
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
   return (model, context, options) => {
+    const transportModel =
+      model.provider === "xai" && model.reasoning ? { ...model, reasoning: false } : model;
     const originalOnPayload = options?.onPayload;
-    return underlying(model, context, {
+    return underlying(transportModel, context, {
       ...options,
       onPayload: (payload) => {
         if (payload && typeof payload === "object") {
@@ -185,7 +187,7 @@ export function createXaiToolPayloadCompatibilityWrapper(
             delete payloadObj.reasoning_effort;
           }
         }
-        return originalOnPayload?.(payload, model);
+        return originalOnPayload?.(payload, transportModel);
       },
     });
   };
