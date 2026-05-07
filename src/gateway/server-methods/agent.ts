@@ -62,6 +62,7 @@ import {
   resolveAgentMainSessionKey,
   resolveSessionFilePath,
   resolveSessionFilePathOptions,
+  resolveRotatedGeneratedSessionFilePath,
   resolveSessionLifecycleTimestamps,
   resolveSessionResetPolicy,
   resolveSessionResetType,
@@ -1922,6 +1923,22 @@ export const agentHandlers: GatewayRequestHandlers = {
             ? freshEntry?.sessionId
             : freshSessionId;
           const shouldClearRotatedState = freshRotatedSessionId && !freshSessionRotatedSinceLoad;
+          const sessionPathOpts = resolveSessionFilePathOptions({
+            storePath,
+            agentId: sessionAgent,
+          });
+          const rotatedGeneratedSessionFile =
+            shouldClearRotatedState &&
+            freshEntry?.sessionId &&
+            sessionPathOpts?.sessionsDir
+              ? resolveRotatedGeneratedSessionFilePath({
+                  previousSessionId: freshEntry.sessionId,
+                  nextSessionId: patchSessionId,
+                  previousSessionFile: freshEntry.sessionFile,
+                  sessionsDir: sessionPathOpts.sessionsDir,
+                  agentId: sessionAgent,
+                })
+              : undefined;
           const patch: Partial<SessionEntry> = {
             sessionId: patchSessionId,
             updatedAt: now,
@@ -1957,9 +1974,9 @@ export const agentHandlers: GatewayRequestHandlers = {
                   endedAt: undefined,
                   runtimeMs: undefined,
                   abortedLastRun: undefined,
-                  sessionFile: undefined,
                 }
               : {}),
+            ...(rotatedGeneratedSessionFile ? { sessionFile: rotatedGeneratedSessionFile } : {}),
           };
           if (shouldClearRotatedState) {
             clearAllCliSessions(patch);
