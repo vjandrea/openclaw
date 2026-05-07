@@ -1315,7 +1315,15 @@ describe("handleInlineActions", () => {
         sandboxed: true,
       }),
     );
-    expect(toolExecute).toHaveBeenCalled();
+    expect(toolExecute).toHaveBeenCalledWith(
+      expect.stringMatching(/^cmd_/),
+      {
+        command: "now",
+        commandName: "list_sessions",
+        skillName: "list-sessions",
+      },
+      undefined,
+    );
   });
 
   it("marks command-handler terminal replies with deliverDespiteSourceReplySuppression so they are not dropped under message_tool_only delivery (#87107)", async () => {
