@@ -329,7 +329,12 @@ describe("normalizeAgentCommandReplyPayloads", () => {
   });
 
   it("reports successful requested delivery", async () => {
-    deliverOutboundPayloadsMock.mockResolvedValue([]);
+    deliverOutboundPayloadsMock.mockResolvedValue([
+      {
+        channel: "slack",
+        messageId: "m1",
+      },
+    ]);
 
     const delivered = await deliverMediaReplyForTest({
       key: "agent:tester:slack:direct:alice",
@@ -454,6 +459,17 @@ describe("normalizeAgentCommandReplyPayloads", () => {
       succeeded: false,
       reason: "channel_resolved_to_internal",
     });
+  });
+
+  it("does not report success when delivery claims no adapter result", async () => {
+    deliverOutboundPayloadsMock.mockResolvedValue([]);
+
+    const delivered = await deliverMediaReplyForTest({
+      key: "agent:tester:slack:direct:alice",
+      agentId: "tester",
+    } as never);
+
+    expect(delivered.deliverySucceeded).toBe(false);
   });
 
   it("does not report success when best-effort delivery records an error", async () => {
