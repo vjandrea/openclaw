@@ -5,6 +5,8 @@ import { isCanonicalDottedDecimalIPv4, isLoopbackIpAddress } from "@openclaw/net
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentWorkspaceDir, resolveDefaultAgentId } from "../agents/agent-scope.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { CHANNEL_IDS, normalizeChatChannelId } from "../channels/ids.js";
+import { listChannelPluginCatalogEntries } from "../channels/plugins/catalog.js";
 import { planManifestModelCatalogSuppressions } from "../model-catalog/index.js";
 import {
   normalizePluginsConfig,
